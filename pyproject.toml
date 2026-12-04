@@ -23,6 +23,9 @@ classifiers = [
     "Topic :: Software Development :: Libraries",
 ]
 
+[project.scripts]
+qcstore = "qcstore.__main__:main"
+
 [project.urls]
 Homepage = "https://github.com/atomsforhumanity/qcstore"
 Documentation = "https://qcstore.docs.afh.org"

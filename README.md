@@ -135,7 +135,14 @@ store/
   index.sqlite                         the optional index, rebuildable at any time
 ```
 
-`python -m qcstore verify ./store` checks every record: keys, blob digests, pointers.
+`qcstore verify ./store` checks every record: keys, blob digests, pointers.
+
+## Publishing
+
+`qcstore export ./store ./water/v2/store --tag screen` writes a frozen, redacted copy of
+a selection, which a static file server can publish, and anyone can open it from its
+URL: `Store("https://datasets.example.org/water/v2/store/")`. See
+[Publishing a store](https://qcstore.docs.afh.org/publishing/).
 
 ## Documentation
 

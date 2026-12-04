@@ -92,10 +92,20 @@ class Index:
         path: The SQLite file.
     """
 
-    def __init__(self, store: Store, path: Path) -> None:
-        """Open the index file, creating or rebuilding it if needed, and update it."""
+    def __init__(self, store: Store, path: Path, *, frozen: bool = False) -> None:
+        """Open the index file, creating or rebuilding it if needed, and update it.
+
+        Args:
+            store: The store.
+            path: The SQLite file.
+            frozen: The store never changes (an export): an index of this schema is
+                complete and opened without writing to it; `update` does nothing.
+        """
         self.store = store
         self.path = path
+        self.frozen = frozen
+        if frozen and path.exists() and _schema(path) == SCHEMA:
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._writing() as db:
             fresh = db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA
@@ -117,6 +127,8 @@ class Index:
 
     def update(self) -> None:
         """Bring the index up to date: re-read every key the new journal lines name."""
+        if self.frozen:
+            return
         with self._writing() as db:
             offsets: dict[str, int] = dict(
                 db.execute("SELECT path, offset FROM journals")
@@ -351,6 +363,13 @@ def _row(key: str, run: _RunFiles, preferred: str | None) -> dict[str, Any]:
         "devices": json.dumps(execution.get("devices", []), ensure_ascii=False),
         "libc": execution.get("libc"),
     }
+
+
+def _schema(path: Path) -> int:
+    """An index file's schema version, read without writing to it."""
+    uri = path.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        return int(db.execute("PRAGMA user_version").fetchone()[0])
 
 
 def _formula(structure: Any) -> str | None:

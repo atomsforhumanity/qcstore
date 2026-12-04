@@ -71,9 +71,11 @@ watch:
 nav:
   - Home: index.md
   - Design: design.md
+  - Publishing: publishing.md
   - API:
       - Store: api/store.md
       - Index: api/sqlite.md
       - Verify: api/verify.md
+      - Export: api/export.md
       - Backends: api/backends.md
   - Changelog: https://github.com/atomsforhumanity/qcstore/blob/main/CHANGELOG.md
