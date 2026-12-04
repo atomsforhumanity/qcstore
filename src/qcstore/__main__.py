@@ -112,6 +112,13 @@ def _export_parser(commands: argparse._SubParsersAction) -> None:  # type: ignor
         metavar="GLOB",
         help="leave out logs and files whose output path matches (repeat): logs, *.logs",
     )
+    cmd.add_argument(
+        "--scrub",
+        action="append",
+        default=[],
+        metavar="REGEX",
+        help="replace matches by <scrubbed> outside inputs (repeat): '/opt/builds/[^ ]*'",
+    )
     cmd.add_argument("--source-id", help="an opaque name for the source (not a path)")
     cmd.add_argument(
         "--dry-run", action="store_true", help="print the counts; write nothing"
@@ -138,6 +145,7 @@ def _export(args: argparse.Namespace) -> int:
             keep_extras=args.keep_extras,
             keep_meta=args.keep_meta,
             drop_blobs=args.drop_blobs,
+            scrub=args.scrub,
             source_id=args.source_id,
             dry_run=args.dry_run,
         )
@@ -145,13 +153,15 @@ def _export(args: argparse.Namespace) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     counts = manifest["counts"]
-    print(
+    summary = (
         f"{counts['keys']} calculations, {counts['runs']} runs, {counts['blobs']} blobs, "
         f"{counts['bytes']} bytes"
-        + ("" if args.dry_run else f"; root {manifest['root']}")
     )
-    if args.dry_run:
+    if args.dry_run:  # the counts on stdout, as JSON; the summary beside them
+        print(summary, file=sys.stderr)
         print(json.dumps(counts, indent=2))
+    else:
+        print(f"{summary}; root {manifest['root']}")
     return 0
 
 

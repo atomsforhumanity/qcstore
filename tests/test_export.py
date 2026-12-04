@@ -335,3 +335,47 @@ def test_the_command_line(source, tmp_path, capsys):
 def test_withdrawn_runs_are_kept_only_with_all_runs(source, tmp_path):
     with pytest.raises(ValueError, match="all_runs"):
         export(source, tmp_path / "out", include_withdrawn=True)
+
+
+def test_scrub_replaces_what_redaction_does_not_know(tmp_path):
+    source = Store(tmp_path / "source")
+    output = outputs.energy(0).model_copy(
+        update={
+            "record": {
+                "debug_env": {"BUILD": "/opt/builds/x", "IMAGE": "10.1.2.3:5000/a"}
+            },
+            "logs": "loaded /opt/builds/x/lib.so\n",
+        }
+    )
+    source.put(ran(output, XTB))
+    manifest = export(
+        source,
+        tmp_path / "out",
+        scrub=[r"/opt/builds/[^\s\"]*", r"\b10(?:\.\d{1,3}){3}(?::\d+)?"],
+    )
+    got = Store(tmp_path / "out").get(key(0))
+    assert got.record["debug_env"] == {"BUILD": "<scrubbed>", "IMAGE": "<scrubbed>/a"}
+    assert got.logs == "loaded <scrubbed>\n"
+    assert got.input_data == output.input_data
+    assert manifest["redaction"]["scrub"] == [
+        r"/opt/builds/[^\s\"]*",
+        r"\b10(?:\.\d{1,3}){3}(?::\d+)?",
+    ]
+    plain = export(
+        source, tmp_path / "plain", redact=False, scrub=[r"/opt/builds/[^\s\"]*"]
+    )
+    assert Store(tmp_path / "plain").get(key(0)).logs == "loaded <scrubbed>\n"
+    assert plain["redaction"] == {"enabled": False, "scrub": [r"/opt/builds/[^\s\"]*"]}
+
+
+def test_a_bad_scrub_pattern_is_refused(source, tmp_path):
+    with pytest.raises(ValueError, match="regular expression"):
+        export(source, tmp_path / "out", scrub=["("])
+
+
+def test_a_dry_run_prints_json_on_stdout(source, tmp_path, capsys):
+    root = str(source.backend.root)  # type: ignore[attr-defined]
+    assert main(["export", root, str(tmp_path / "out"), "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["keys"] == 4
+    assert "4 calculations" in captured.err

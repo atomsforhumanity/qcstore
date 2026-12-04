@@ -216,11 +216,23 @@ class HttpBackend:
         return entry
 
     def _listing(self, directory: str) -> dict[str, dict[str, Any]]:
-        """A directory's listing by name; empty if the directory does not exist."""
+        """A directory's listing by name; empty if the directory does not exist.
+
+        A directory that its parent's listing, already read, does not name is empty
+        without a request: a run's absent ``carries`` costs nothing once the run's
+        listing is in hand. A parent not yet read is not fetched for this, so a cold
+        read of one key does not pull the large listings above it.
+        """
+        parent, _, name = directory.rpartition("/")
         with self._lock:
             if directory in self._listings:
                 self._listings.move_to_end(directory)
                 return self._listings[directory]
+            known = self._listings.get(parent) if directory else None
+        if known is not None:
+            entry = known.get(name)
+            if entry is None or entry.get("type") != "dir":
+                return {}
         path = f"{directory}/{LISTING}" if directory else LISTING
         cached = self._cached(path)
         data = cached.read_bytes() if cached is not None and cached.exists() else None

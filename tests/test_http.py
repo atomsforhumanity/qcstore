@@ -138,3 +138,26 @@ def test_the_manifest_is_served_beside_the_store(exported):
         manifest = HttpBackend(url_of(base), cache=False).manifest
     on_disk = json.loads((exported / "D0001/v1/store/manifest.json").read_text())
     assert manifest == on_disk
+
+
+def test_absent_directories_cost_no_requests(exported):
+    with serve(exported) as (base, requests):
+        remote = Store(url_of(base))
+        keys = list(remote.iter())
+        for key in keys:
+            remote.runs(key)
+        before = len(requests)
+        for key in keys:
+            remote.runs(key)  # listings are in memory now: no request at all
+        assert len(requests) == before
+        assert not any("carries/.listing" in r for r in requests)
+
+
+def test_a_cold_read_of_one_key_skips_the_listings_above_it(exported, tmp_path):
+    key = next(Store(exported / "D0001" / "v1" / "store").iter())
+    with serve(exported) as (base, requests):
+        backend = HttpBackend(url_of(base), cache=False)
+        Store(backend).get(key)
+    assert not any(r.endswith(f"/records/k1/{key[3:5]}/.listing") for r in requests)
+    # the key's listing, its pointer, the run's listing, the record: then its blobs
+    assert len([r for r in requests if "/blobs/" not in r]) == 4

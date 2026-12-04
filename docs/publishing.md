@@ -47,9 +47,16 @@ rewritten; inputs never are, so keys stay the same:
   (error messages, tracebacks) and in text logs and files, except input files;
 - the authors of withdrawals and carries become `user-1`, `user-2`, ...
 
-Redaction replaces only the names it finds in the records. Scan an export before
-publishing it: an input that holds a path, or a log that names another machine, is
-left as it is.
+**Scrubbing.** `--scrub REGEX` (repeatable, Python's `re`) replaces every match with
+`<scrubbed>` in the same places: the records' strings outside `input_data`, withdrawal
+reasons, carry evidence and text blobs that are not input files. Use it for what a
+program records that redaction cannot know of, such as build paths or registry
+addresses: `--scrub '/opt/builds/[^ "]*'`. It applies with or without redaction,
+and the manifest lists the patterns.
+
+Redaction and scrubbing replace only what they are told about. Scan an export before
+publishing it: an input that holds a path is left as it is, because the key hashes the
+input.
 
 **Blobs.** `--drop-blobs GLOB` (repeatable) leaves out logs and files whose path in the
 output matches: `logs` (the top-level log), `*logs` (every log), `results.files.*`.

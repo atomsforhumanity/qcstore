@@ -73,6 +73,7 @@ def export(
     keep_extras: Iterable[str] = (),
     keep_meta: Iterable[str] = (),
     drop_blobs: Iterable[str] = (),
+    scrub: Iterable[str] = (),
     source_id: str | None = None,
     dry_run: bool = False,
     check: bool = True,
@@ -115,6 +116,11 @@ def export(
         drop_blobs: Leave out logs and files whose path in the output matches one of
             these globs (``logs``, ``*.logs``, ``results.files.*``). Input files and
             arrays are never left out.
+        scrub: Regular expressions (Python's ``re``) to replace by ``<scrubbed>`` in
+            every string of a record outside ``input_data``, in withdrawal reasons and
+            carry evidence, and in every text blob that is not an input file: for what
+            a program records that redaction does not know of (build paths, registry
+            addresses). Applied with or without ``redact``.
         source_id: An opaque name for the source, recorded in the manifest; never a
             path.
         dry_run: Write nothing; return the manifest the export would have, without
@@ -144,7 +150,7 @@ def export(
 
     # Pass 1: the runs, and every name redaction replaces, in a fixed order.
     plan: list[tuple[str, list[str]]] = []
-    redactor = _Redactor(redact, keep_extras, keep_meta)
+    redactor = _Redactor(redact, keep_extras, keep_meta, scrub)
     for key in selected:
         chosen = policy.choose(store._read_runs(key))
         if chosen:
@@ -284,9 +290,18 @@ class _Redactor:
     """Names of machines and people, collected once, replaced everywhere."""
 
     def __init__(
-        self, enabled: bool, keep_extras: Iterable[str], keep_meta: Iterable[str]
+        self,
+        enabled: bool,
+        keep_extras: Iterable[str],
+        keep_meta: Iterable[str],
+        scrub: Iterable[str] = (),
     ) -> None:
         self.enabled = enabled
+        self.scrub_patterns = list(dict.fromkeys(scrub))
+        try:
+            self.scrub = [re.compile(p) for p in self.scrub_patterns]
+        except re.error as e:
+            raise ValueError(f"Not a regular expression to scrub: {e}") from None
         self.keep_extras = sorted(set(keep_extras))
         self.keep_meta = sorted(set(keep_meta))
         self.hosts: dict[str, str] = {}
@@ -323,18 +338,31 @@ class _Redactor:
                 rf"(?<![A-Za-z0-9_-])(?:{alternatives})(?![A-Za-z0-9_-])"
             )
 
+    @property
+    def active(self) -> bool:
+        """Whether strings are rewritten: redaction, or patterns to scrub."""
+        return self.enabled or bool(self.scrub)
+
     def text(self, value: str) -> str:
-        """A string with every host and scratch directory replaced."""
-        if self._pattern is None:
-            return value
-        return self._pattern.sub(
-            lambda m: self.hosts.get(m.group(), "<scratch>"), value
-        )
+        """A string with every host and scratch directory replaced, then scrubbed."""
+        if self._pattern is not None:
+            value = self._pattern.sub(
+                lambda m: self.hosts.get(m.group(), "<scratch>"), value
+            )
+        for pattern in self.scrub:
+            value = pattern.sub("<scrubbed>", value)
+        return value
 
     def record(self, record: dict[str, Any]) -> None:
         """Redact a record in place: executions, meta, then every string."""
-        if not self.enabled:
+        if not self.active:
             return
+        if self.enabled:
+            self._metadata(record)
+        record["meta"] = self._strings(record["meta"])
+        record["output"] = self._strings(record["output"])
+
+    def _metadata(self, record: dict[str, Any]) -> None:
         record["meta"] = {
             k: v for k, v in record["meta"].items() if k in self.keep_meta
         }
@@ -347,33 +375,36 @@ class _Redactor:
             execution["extras"] = {
                 k: v for k, v in extras.items() if k in self.keep_extras
             }
-        record["meta"] = self._strings(record["meta"])
-        record["output"] = self._strings(record["output"])
 
     def marker(self, document: dict[str, Any]) -> dict[str, Any]:
         """A withdrawal or carry document with its author and text redacted."""
-        if not self.enabled:
+        if not self.active:
             return document
         out = dict(document)
-        if isinstance(out.get("by"), str):
+        if self.enabled and isinstance(out.get("by"), str):
             out["by"] = _pseudonym(self.users, "user", out["by"])
-        if isinstance(out.get("reason"), str):
-            out["reason"] = self.text(out["reason"])
+        for name in ("reason", "evidence"):
+            if name in out:
+                out[name] = self._strings(out[name])
         return out
 
     def describe(self) -> dict[str, Any]:
         """The redactions, for the manifest."""
         if not self.enabled:
-            return {"enabled": False}
+            return {"enabled": False, "scrub": self.scrub_patterns}
         return {
             "enabled": True,
+            "scrub": self.scrub_patterns,
             "hostname": "pseudonyms",
             "hosts": len(self.hosts),
             "scratch_dir": "dropped",
             "extras_kept": self.keep_extras,
             "meta_kept": self.keep_meta,
             "authors": "pseudonyms",
-            "text": "hostnames and scratch directories replaced outside input_data",
+            "text": (
+                "hostnames and scratch directories replaced, and the scrub patterns "
+                "replaced by <scrubbed>, outside input_data"
+            ),
         }
 
     def _strings(self, value: Any) -> Any:
@@ -505,7 +536,7 @@ def _write_run(
             del record["blobs"][name]
             continue
         data = store.backend.get(f"{directory}/blobs/{name}")
-        if redactor.enabled and not protected and not entry.get("binary"):
+        if redactor.active and not protected and not entry.get("binary"):
             data = redactor.text(data.decode("utf-8")).encode("utf-8")
             entry["sha256"] = _digest(data)
         blobs[name] = data
