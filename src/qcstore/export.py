@@ -310,7 +310,9 @@ class _Redactor:
             try:
                 self.scrub.append((label, re.compile(pattern)))
             except (re.error, TypeError) as e:
-                raise ValueError(f"Scrub {label!r} is not a regular expression: {e}")
+                raise ValueError(
+                    f"Scrub {label!r} is not a regular expression: {e}"
+                ) from None
         self.scrubbed = {label: 0 for label, _ in self.scrub}
         self.keep_extras = sorted(set(keep_extras))
         self.keep_meta = sorted(set(keep_meta))
