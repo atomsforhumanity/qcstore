@@ -235,6 +235,11 @@ local backend serves local disks and NFS. Object stores fit the same interface, 
 `put` exclusive through conditional writes; their journals would be written as
 objects rather than appended to, which is why journals sit behind the interface too.
 
+`HttpBackend` reads a frozen export over HTTP, read-only. A static server cannot list a
+directory, so an export carries a `.listing` in each one (names starting with `.` are
+the backend's own and never listed by the store), and `exists` reads the parent's
+listing rather than asking the server. See [Publishing a store](publishing.md).
+
 ## Known costs
 
 - A `put` reads every complete run of its key (to compute the pointer). Keys normally

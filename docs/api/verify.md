@@ -1,7 +1,7 @@
 # Verify
 
 ```sh
-python -m qcstore verify URI [--repair]
+qcstore verify URI [--repair]
 ```
 
 ::: qcstore.verify

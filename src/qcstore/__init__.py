@@ -12,6 +12,8 @@ same = store.get(store.key(output.input_data), {"tblite": "0.8.0"})
 from importlib.metadata import version as _version
 
 from .backend import Backend, LocalBackend
+from .export import export
+from .http import HttpBackend
 from .index import Index
 from .store import Carry, Run, Store, Withdrawal
 from .verify import Report, verify
@@ -22,11 +24,13 @@ __all__ = [
     "__version__",
     "Backend",
     "Carry",
+    "HttpBackend",
     "Index",
     "LocalBackend",
     "Report",
     "Run",
     "Store",
     "Withdrawal",
+    "export",
     "verify",
 ]
