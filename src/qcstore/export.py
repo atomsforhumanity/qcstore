@@ -131,7 +131,9 @@ def export(
     if include_withdrawn and not all_runs:
         raise ValueError("include_withdrawn keeps withdrawn runs with all_runs only.")
     selection, selected = _select(store, tags=tags, query=query, keys=keys)
-    wanted = None if identities is None else dict(sorted(_check_strings(identities).items()))
+    wanted = (
+        None if identities is None else dict(sorted(_check_strings(identities).items()))
+    )
     policy = _Policy(wanted, all_runs, include_withdrawn)
     kept_tags = None if all_tags else set(_check_tags(tags))
     drop = list(drop_blobs)
@@ -157,7 +159,9 @@ def export(
     journal: list[bytes] = []
     for n, (key, run_ids) in enumerate(plan, start=1):
         runs = [r for r in store._read_runs(key) if r.id in run_ids]
-        written = [_write_run(store, out, key, run, redactor, drop, counts) for run in runs]
+        written = [
+            _write_run(store, out, key, run, redactor, drop, counts) for run in runs
+        ]
         names = store.backend.list(f"{_key_dir(key)}/tags")
         for tag in names if kept_tags is None else sorted(kept_tags & set(names)):
             out.put(f"{_key_dir(key)}/tags/{tag}", b"")
@@ -170,7 +174,9 @@ def export(
         "format": EXPORT_FORMAT,
         "record_format": FORMAT,
         "qcstore": _version(),
-        "created": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "created": datetime.now(UTC)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z"),
         "root": None,
         "index": None,
         "source_id": source_id,
@@ -329,7 +335,9 @@ class _Redactor:
         """Redact a record in place: executions, meta, then every string."""
         if not self.enabled:
             return
-        record["meta"] = {k: v for k, v in record["meta"].items() if k in self.keep_meta}
+        record["meta"] = {
+            k: v for k, v in record["meta"].items() if k in self.keep_meta
+        }
         for execution in _executions(record["output"]):
             execution.pop("scratch_dir", None)
             host = execution.get("hostname")
@@ -579,4 +587,3 @@ def _version() -> str:
     from importlib.metadata import version
 
     return version("qcstore")
-

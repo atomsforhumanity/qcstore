@@ -29,7 +29,9 @@ def serve(root: Path, *, ranges: bool = True) -> Iterator[tuple[str, list[str]]]
         def do_HEAD(self) -> None:  # noqa: N802
             target = self._file()
             self.send_response(200 if target else 404)
-            self.send_header("Content-Length", str(target.stat().st_size if target else 0))
+            self.send_header(
+                "Content-Length", str(target.stat().st_size if target else 0)
+            )
             self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802

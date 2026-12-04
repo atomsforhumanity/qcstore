@@ -130,7 +130,9 @@ class HttpBackend:
             return path
         data = self._fetch(INDEX)
         if data is None:
-            raise FileNotFoundError(f"{self.url}{INDEX}: named in the manifest, missing.")
+            raise FileNotFoundError(
+                f"{self.url}{INDEX}: named in the manifest, missing."
+            )
         _check(f"{self.url}{INDEX}", data, entry)
         _write_atomic(path, data)
         return path
@@ -254,7 +256,9 @@ class HttpBackend:
                     data: bytes = response.read()
                     length = response.headers.get("Content-Length")
                     if length is not None and int(length) != len(data):
-                        raise HTTPException(f"short read: {len(data)} of {length} bytes")
+                        raise HTTPException(
+                            f"short read: {len(data)} of {length} bytes"
+                        )
                     if start and response.status == 200:  # the server ignored Range
                         data = data[start:]
                     return data

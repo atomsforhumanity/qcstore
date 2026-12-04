@@ -62,7 +62,9 @@ def test_export_by_tag_takes_each_keys_preferred_run(source, tmp_path):
     out = Store(tmp_path / "out")
     hessian_key = source.key(outputs.hessian().input_data)
     assert sorted(out.iter()) == sorted([key(0), key(1), hessian_key])
-    assert [r.success for r in out.runs(key(0))] == [True]  # the failure is not preferred
+    assert [r.success for r in out.runs(key(0))] == [
+        True
+    ]  # the failure is not preferred
     assert manifest["counts"]["keys"] == 3 and manifest["counts"]["runs"] == 3
     assert manifest["selection"] == {"tags": ["screen"]}
     assert manifest["runs"] == {
@@ -123,9 +125,10 @@ def test_keys_are_shipped_with_their_digest(source, tmp_path):
     assert manifest["selection"]["keys"]["count"] == 2
     import hashlib
 
-    assert manifest["selection"]["keys"]["sha256"] == hashlib.sha256(
-        text.encode()
-    ).hexdigest()
+    assert (
+        manifest["selection"]["keys"]["sha256"]
+        == hashlib.sha256(text.encode()).hexdigest()
+    )
 
 
 def test_carries_of_exported_runs_come_along(source, tmp_path):
@@ -212,7 +215,9 @@ def test_input_files_and_arrays_are_never_touched(source, tmp_path):
     assert got.logs is None and got.results.files == {}
     assert got.results.frames[0].logs is None
     hess = outputs.hessian()
-    assert (out.get(out.key(hess.input_data)).results.hessian == hess.results.hessian).all()
+    assert (
+        out.get(out.key(hess.input_data)).results.hessian == hess.results.hessian
+    ).all()
     assert verify(out).problems == []
 
 
