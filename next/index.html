@@ -364,6 +364,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#publishing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publishing
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#documentation" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -415,6 +426,33 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="publishing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Publishing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
     
     
     
@@ -429,10 +467,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
         
           
-          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="">
             
   
   
@@ -450,8 +488,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_3">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -532,6 +570,34 @@
     
   
     Verify
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/export/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Export
   
 
     
@@ -660,6 +726,17 @@
     <span class="md-ellipsis">
       
         On disk
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#publishing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Publishing
       
     </span>
   </a>
@@ -804,7 +881,12 @@ both runs: duplicate work, never a wrong result.</p>
   journals/&lt;writer&gt;/&lt;batch&gt;.jsonl      what each writer changed, for the index
   index.sqlite                         the optional index, rebuildable at any time
 </code></pre></div>
-<p><code>python -m qcstore verify ./store</code> checks every record: keys, blob digests, pointers.</p>
+<p><code>qcstore verify ./store</code> checks every record: keys, blob digests, pointers.</p>
+<h2 id="publishing">Publishing<a class="headerlink" href="#publishing" title="Permanent link">&para;</a></h2>
+<p><code>qcstore export ./store ./water/v2/store --tag screen</code> writes a frozen, redacted copy of
+a selection, which a static file server can publish, and anyone can open it from its
+URL: <code>Store("https://datasets.example.org/water/v2/store/")</code>. See
+<a href="https://qcstore.docs.afh.org/publishing/">Publishing a store</a>.</p>
 <h2 id="documentation">Documentation<a class="headerlink" href="#documentation" title="Permanent link">&para;</a></h2>
 <p><a href="https://qcstore.docs.afh.org/">qcstore.docs.afh.org</a> documents the API, and the
 <a href="https://qcstore.docs.afh.org/design/">design</a>: the layout, how writers agree without locks,
