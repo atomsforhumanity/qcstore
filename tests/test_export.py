@@ -348,34 +348,50 @@ def test_scrub_replaces_what_redaction_does_not_know(tmp_path):
         }
     )
     source.put(ran(output, XTB))
-    manifest = export(
-        source,
-        tmp_path / "out",
-        scrub=[r"/opt/builds/[^\s\"]*", r"\b10(?:\.\d{1,3}){3}(?::\d+)?"],
-    )
+    scrub = {"paths": r"/opt/builds/[^\s\"]*", "registry": r"\b10(?:\.\d{1,3}){3}:\d+"}
+    manifest = export(source, tmp_path / "out", scrub=scrub)
     got = Store(tmp_path / "out").get(key(0))
     assert got.record["debug_env"] == {"BUILD": "<scrubbed>", "IMAGE": "<scrubbed>/a"}
     assert got.logs == "loaded <scrubbed>\n"
     assert got.input_data == output.input_data
     assert manifest["redaction"]["scrub"] == [
-        r"/opt/builds/[^\s\"]*",
-        r"\b10(?:\.\d{1,3}){3}(?::\d+)?",
+        {"label": "paths", "matches": 2},
+        {"label": "registry", "matches": 1},
     ]
+    assert "opt/builds" not in (tmp_path / "out" / "manifest.json").read_text()
     plain = export(
-        source, tmp_path / "plain", redact=False, scrub=[r"/opt/builds/[^\s\"]*"]
+        source, tmp_path / "plain", redact=False, scrub={"paths": scrub["paths"]}
     )
     assert Store(tmp_path / "plain").get(key(0)).logs == "loaded <scrubbed>\n"
-    assert plain["redaction"] == {"enabled": False, "scrub": [r"/opt/builds/[^\s\"]*"]}
+    assert plain["redaction"] == {
+        "enabled": False,
+        "scrub": [{"label": "paths", "matches": 2}],
+    }
 
 
-def test_a_bad_scrub_pattern_is_refused(source, tmp_path):
-    with pytest.raises(ValueError, match="regular expression"):
-        export(source, tmp_path / "out", scrub=["("])
+@pytest.mark.parametrize(
+    ("scrub", "message"),
+    [({"bad": "("}, "regular expression"), ({"Bad Label": "x"}, "label")],
+)
+def test_a_bad_scrub_is_refused(source, tmp_path, scrub, message):
+    with pytest.raises(ValueError, match=message):
+        export(source, tmp_path / "out", scrub=scrub)
+
+
+def test_scrub_on_the_command_line(source, tmp_path, capsys):
+    root = str(source.backend.root)  # type: ignore[attr-defined]
+    out = str(tmp_path / "out")
+    assert main(["export", root, out, "--scrub", "nodes=node[0-9]", "--dry-run"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out)["redaction"]["scrub"][0]["label"] == "nodes"
+    assert "scrub nodes:" in captured.err
+    assert main(["export", root, out, "--scrub", "no-label"]) == 1
+    assert "LABEL=REGEX" in capsys.readouterr().err
 
 
 def test_a_dry_run_prints_json_on_stdout(source, tmp_path, capsys):
     root = str(source.backend.root)  # type: ignore[attr-defined]
     assert main(["export", root, str(tmp_path / "out"), "--dry-run"]) == 0
     captured = capsys.readouterr()
-    assert json.loads(captured.out)["keys"] == 4
+    assert json.loads(captured.out)["counts"]["keys"] == 4
     assert "4 calculations" in captured.err

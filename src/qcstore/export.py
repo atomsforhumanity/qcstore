@@ -54,6 +54,8 @@ __all__ = ["EXPORT_FORMAT", "export"]
 EXPORT_FORMAT = 1
 #: The export's journal: one change per key, in key order, with no times.
 JOURNAL = "journals/export/journal.jsonl"
+#: A scrub pattern's label: what the manifest shows instead of the pattern.
+_LABEL = re.compile(r"[a-z0-9_-]([a-z0-9._-]{0,62}[a-z0-9_-])?")
 #: The keys an export was asked for, when it was given keys.
 KEYS = "keys.txt"
 
@@ -73,7 +75,7 @@ def export(
     keep_extras: Iterable[str] = (),
     keep_meta: Iterable[str] = (),
     drop_blobs: Iterable[str] = (),
-    scrub: Iterable[str] = (),
+    scrub: Mapping[str, str] | None = None,
     source_id: str | None = None,
     dry_run: bool = False,
     check: bool = True,
@@ -116,11 +118,13 @@ def export(
         drop_blobs: Leave out logs and files whose path in the output matches one of
             these globs (``logs``, ``*.logs``, ``results.files.*``). Input files and
             arrays are never left out.
-        scrub: Regular expressions (Python's ``re``) to replace by ``<scrubbed>`` in
-            every string of a record outside ``input_data``, in withdrawal reasons and
-            carry evidence, and in every text blob that is not an input file: for what
-            a program records that redaction does not know of (build paths, registry
-            addresses). Applied with or without ``redact``.
+        scrub: Regular expressions (Python's ``re``) by label, to replace by
+            ``<scrubbed>`` in every string of a record outside ``input_data``, in
+            withdrawal reasons and carry evidence, and in every text blob that is not an
+            input file: for what a program records that redaction does not know of
+            (``{"build-paths": "/opt/builds/[^ ]*"}``). Applied with or without
+            ``redact``. The manifest records each label and how many matches it
+            replaced, never the pattern, which may itself name what it hides.
         source_id: An opaque name for the source, recorded in the manifest; never a
             path.
         dry_run: Write nothing; return the manifest the export would have, without
@@ -294,14 +298,20 @@ class _Redactor:
         enabled: bool,
         keep_extras: Iterable[str],
         keep_meta: Iterable[str],
-        scrub: Iterable[str] = (),
+        scrub: Mapping[str, str] | None = None,
     ) -> None:
         self.enabled = enabled
-        self.scrub_patterns = list(dict.fromkeys(scrub))
-        try:
-            self.scrub = [re.compile(p) for p in self.scrub_patterns]
-        except re.error as e:
-            raise ValueError(f"Not a regular expression to scrub: {e}") from None
+        self.scrub: list[tuple[str, re.Pattern[str]]] = []
+        for label, pattern in (scrub or {}).items():
+            if not isinstance(label, str) or not _LABEL.fullmatch(label):
+                raise ValueError(
+                    f"A scrub label is 1-64 of a-z, 0-9, '.', '_' and '-'; got {label!r}."
+                )
+            try:
+                self.scrub.append((label, re.compile(pattern)))
+            except (re.error, TypeError) as e:
+                raise ValueError(f"Scrub {label!r} is not a regular expression: {e}")
+        self.scrubbed = {label: 0 for label, _ in self.scrub}
         self.keep_extras = sorted(set(keep_extras))
         self.keep_meta = sorted(set(keep_meta))
         self.hosts: dict[str, str] = {}
@@ -349,8 +359,9 @@ class _Redactor:
             value = self._pattern.sub(
                 lambda m: self.hosts.get(m.group(), "<scratch>"), value
             )
-        for pattern in self.scrub:
-            value = pattern.sub("<scrubbed>", value)
+        for label, pattern in self.scrub:
+            value, n = pattern.subn("<scrubbed>", value)
+            self.scrubbed[label] += n
         return value
 
     def record(self, record: dict[str, Any]) -> None:
@@ -391,10 +402,10 @@ class _Redactor:
     def describe(self) -> dict[str, Any]:
         """The redactions, for the manifest."""
         if not self.enabled:
-            return {"enabled": False, "scrub": self.scrub_patterns}
+            return {"enabled": False, "scrub": self._scrub_counts()}
         return {
             "enabled": True,
-            "scrub": self.scrub_patterns,
+            "scrub": self._scrub_counts(),
             "hostname": "pseudonyms",
             "hosts": len(self.hosts),
             "scratch_dir": "dropped",
@@ -406,6 +417,9 @@ class _Redactor:
                 "replaced by <scrubbed>, outside input_data"
             ),
         }
+
+    def _scrub_counts(self) -> list[dict[str, Any]]:
+        return [{"label": k, "matches": n} for k, n in self.scrubbed.items()]
 
     def _strings(self, value: Any) -> Any:
         if isinstance(value, str):

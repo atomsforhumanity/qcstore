@@ -116,13 +116,30 @@ def _export_parser(commands: argparse._SubParsersAction) -> None:  # type: ignor
         "--scrub",
         action="append",
         default=[],
-        metavar="REGEX",
-        help="replace matches by <scrubbed> outside inputs (repeat): '/opt/builds/[^ ]*'",
+        metavar="LABEL=REGEX",
+        help=(
+            "replace matches by <scrubbed> outside inputs (repeat): "
+            "'build-paths=/opt/builds/[^ ]*'; the manifest shows the label and its "
+            "match count, not the pattern"
+        ),
     )
     cmd.add_argument("--source-id", help="an opaque name for the source (not a path)")
     cmd.add_argument(
         "--dry-run", action="store_true", help="print the counts; write nothing"
     )
+
+
+def _labelled(entries: list[str]) -> dict[str, str]:
+    """``LABEL=REGEX`` arguments by label."""
+    out = {}
+    for entry in entries:
+        label, sep, pattern = entry.partition("=")
+        if not sep or not label:
+            raise ValueError(f"--scrub takes LABEL=REGEX; got {entry!r}.")
+        if label in out:
+            raise ValueError(f"--scrub label {label!r} given twice.")
+        out[label] = pattern
+    return out
 
 
 def _export(args: argparse.Namespace) -> int:
@@ -145,7 +162,7 @@ def _export(args: argparse.Namespace) -> int:
             keep_extras=args.keep_extras,
             keep_meta=args.keep_meta,
             drop_blobs=args.drop_blobs,
-            scrub=args.scrub,
+            scrub=_labelled(args.scrub),
             source_id=args.source_id,
             dry_run=args.dry_run,
         )
@@ -157,9 +174,13 @@ def _export(args: argparse.Namespace) -> int:
         f"{counts['keys']} calculations, {counts['runs']} runs, {counts['blobs']} blobs, "
         f"{counts['bytes']} bytes"
     )
-    if args.dry_run:  # the counts on stdout, as JSON; the summary beside them
+    if args.dry_run:  # the manifest on stdout, as JSON; the summary beside it
         print(summary, file=sys.stderr)
-        print(json.dumps(counts, indent=2))
+        for entry in manifest["redaction"]["scrub"]:
+            print(
+                f"scrub {entry['label']}: {entry['matches']} matches", file=sys.stderr
+            )
+        print(json.dumps(manifest, indent=2))
     else:
         print(f"{summary}; root {manifest['root']}")
     return 0
