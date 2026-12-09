@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [unreleased]
 
+## [0.2.0] - 2026-12-09
+
+Publishing a store: frozen, redacted exports with a digest over every file, read back over HTTP.
+
+### Added
+
+- `qcstore export SRC DEST` (and `qcstore.export`) writes a frozen export of a selection of a store, to publish or archive. It selects by tag, by index query or by a keys file. By default it takes each key's preferred run; `--identities` restricts runs to one identity set, and `--all-runs` and `--include-withdrawn` widen the selection. It keeps only the selected tags, and carries come along with the runs they name.
+- Exports are redacted by default. In every `execution`, host names become stable pseudonyms, the scratch dir is dropped, and `extras` is emptied; run `meta` is emptied, and withdrawal and carry authors become pseudonyms. Host names and scratch dirs are also replaced in text blobs and in strings outside the input. Hardware and measured numbers are kept, and keys don't change. `--drop-blobs GLOB` leaves out logs and files. `--scrub LABEL=REGEX` replaces what redaction doesn't know about (a program's build paths or registry addresses) with `<scrubbed>`, everywhere outside the input, with or without redaction. The manifest and `--dry-run` record each label and its match count, never the pattern.
+- Every exported directory has a `.listing` with each file's size and sha256 and each subdirectory's listing sha256. The root listing's sha256 is the export's root digest, recorded in `manifest.json` together with the selection, the run policy, the redactions and the counts. Exports are deterministic and ship a complete `index.sqlite`. `--dry-run` prints the manifest it would write, as JSON.
+- `Store("https://...")` reads a published export through `HttpBackend`, using the standard library only. Every file is checked against its listing and cached under `~/.cache/qcstore` (`QCSTORE_CACHE`), and `store.index()` downloads the shipped index once.
+- `verify` checks an export's listings, root digest, index and counts, on disk or over HTTP.
+- A `qcstore` command, the same as `python -m qcstore`.
+
+### Changed
+
+- An export, opened from disk or from its URL, is read-only (`Store.read_only`): every write raises `PermissionError` before anything is written.
+
 ## [0.1.0] - 2026-11-19
 
 The first final release: the 0.1.0 alphas' entries below make up its changes. Since 0.1.0a4:

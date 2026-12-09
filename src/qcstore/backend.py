@@ -131,9 +131,9 @@ class LocalBackend:
         return self._path(path).exists()
 
     def list(self, path: str) -> list[str]:
-        """The visible names directly inside a directory, sorted."""
+        """The visible names directly inside a directory (``""``: the root), sorted."""
         try:
-            names = os.listdir(self._path(path))
+            names = os.listdir(self._path(path) if path else self.root)
         except (FileNotFoundError, NotADirectoryError):
             return []
         return sorted(n for n in names if not n.startswith("."))

@@ -67,6 +67,9 @@ __all__ = ["Carry", "Run", "Store", "Withdrawal"]
 #: a run's identities in its output (``execution.identities``) only.
 FORMAT = 2
 
+#: An export's description, at its root; a store with one is read-only.
+_MANIFEST = "manifest.json"
+
 _KEY = re.compile(r"(k[0-9]+):([0-9a-f]{64})")
 _RUN = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}")
 _TAG = re.compile(r"[a-z0-9_-]([a-z0-9._-]{0,62}[a-z0-9_-])?")
@@ -188,28 +191,54 @@ class Store:
     def __init__(self, uri: str | os.PathLike[str] | Backend) -> None:
         """Open a store.
 
+        A store published by `qcstore export` opens from its URL (``https://...``),
+        read-only; so does an export on disk (a directory with ``manifest.json``).
+
         Args:
             uri: A directory (a path or a ``file://`` URI), local or on NFS, made on the
-                first write; or a `Backend`.
+                first write; an export's ``http://`` or ``https://`` URL; or a `Backend`.
 
         Raises:
             ValueError: A URI scheme without a backend.
         """
         if isinstance(uri, str | os.PathLike):
             text = os.fspath(uri)
-            if "://" in text:
-                parsed = urlparse(text)
-                if parsed.scheme != "file":
-                    raise ValueError(f"No qcstore backend for {parsed.scheme}:// URIs.")
-                text = unquote(parsed.path)
-            self.backend: Backend = LocalBackend(text)
+            parsed = urlparse(text) if "://" in text else None
+            if parsed is not None and parsed.scheme in ("http", "https"):
+                from .http import HttpBackend
+
+                self.backend: Backend = HttpBackend(text)
+            elif parsed is not None and parsed.scheme != "file":
+                raise ValueError(f"No qcstore backend for {parsed.scheme}:// URIs.")
+            else:
+                self.backend = LocalBackend(
+                    text if parsed is None else unquote(parsed.path)
+                )
         else:
             self.backend = uri
         self._journal = _Journal(self.backend)
+        self._frozen: bool | None = None
 
     def __repr__(self) -> str:
         """Show the backend."""
         return f"Store({self.backend!r})"
+
+    @property
+    def read_only(self) -> bool:
+        """Whether the store refuses writes: an export, on disk or over HTTP."""
+        if self._frozen is None:
+            self._frozen = bool(getattr(self.backend, "read_only", False)) or (
+                self.backend.exists(_MANIFEST)
+            )
+        return self._frozen
+
+    def _writable(self) -> None:
+        """Refuse a write to a read-only store, before anything is written."""
+        if self.read_only:
+            raise PermissionError(
+                f"{self!r} is a frozen export: read-only. Copy what you need into a "
+                "store of your own with copy_to."
+            )
 
     # ------------------------------------------------------------------ the API
 
@@ -294,6 +323,7 @@ class Store:
                 than the input alone, so it is not that input's result. Or a tag is
                 invalid, or ``meta`` is not JSON.
         """
+        self._writable()
         if not output.execution.identities:
             raise ValueError(
                 "This output does not say which code produced it: "
@@ -356,6 +386,7 @@ class Store:
         Raises:
             KeyError: No such run.
         """
+        self._writable()
         run = self._run_id(key, run)
         marker = _dumps({"by": _user(), "time": _now(), "reason": reason})
         with self._journal.op("withdraw", key, run=run):
@@ -391,6 +422,7 @@ class Store:
             ValueError: No runs, or ``evidence`` is not JSON.
             TypeError: ``identities`` are not strings to strings.
         """
+        self._writable()
         identities = dict(sorted(_check_strings(identities).items()))
         by_key: dict[str, list[str]] = {}
         for key, run in runs:
@@ -424,6 +456,7 @@ class Store:
             ValueError: A tag is not 1-64 of ``a-z0-9._-`` without a dot at either
                 end, or is a name Windows reserves.
         """
+        self._writable()
         checked = _check_tags(tags)
         if not self._has_runs(_check_key(key)):
             raise KeyError(f"No run of {key} in this store.")
@@ -433,6 +466,7 @@ class Store:
 
     def untag(self, key: str, *tags: str) -> None:
         """Remove tags from a calculation; tags not there are ignored."""
+        self._writable()
         checked = _check_tags(tags)
         with self._journal.op("untag", _check_key(key), tags=checked):
             for tag in checked:
@@ -457,6 +491,7 @@ class Store:
         Returns:
             The number of runs copied.
         """
+        other._writable()
         copied = 0
         for key in self.iter() if keys is None else keys:
             runs = self._run_ids(_check_key(key))
@@ -474,10 +509,13 @@ class Store:
     def index(self, path: str | os.PathLike[str] | None = None) -> Index:
         """Open the store's SQLite index, brought up to date from the journals.
 
+        An export ships its index, complete: it is opened as it is, never updated. Over
+        HTTP it is downloaded once into the cache.
+
         Args:
             path: The index file; by default ``index.sqlite`` in a local store's
-                directory. SQLite needs a local disk: for a store on NFS, pass a path on
-                a local disk.
+                directory, or for an export over HTTP its index in the cache. SQLite
+                needs a local disk: for a store on NFS, pass a path on a local disk.
 
         Returns:
             The index.
@@ -485,10 +523,14 @@ class Store:
         from .index import Index
 
         if path is None:
-            if not isinstance(self.backend, LocalBackend):
+            local_index = getattr(self.backend, "local_index", None)
+            if callable(local_index):
+                path = local_index()
+            elif isinstance(self.backend, LocalBackend):
+                path = self.backend.root / "index.sqlite"
+            else:
                 raise ValueError("Pass the index's path: the store is not local.")
-            path = self.backend.root / "index.sqlite"
-        return Index(self, Path(path))
+        return Index(self, Path(path), frozen=self.read_only)
 
     # ------------------------------------------------------------------ reading
 
