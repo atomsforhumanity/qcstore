@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [unreleased]
 
+## [0.2.0] - 2026-12-09
+
+Publishing a store: frozen, redacted exports with a digest over every file, read back over HTTP.
+
 ### Added
 
 - `qcstore export SRC DEST` (and `qcstore.export`) writes a frozen export of a selection of a store, to publish or archive. It selects by tag, by index query or by a keys file. By default it takes each key's preferred run; `--identities` restricts runs to one identity set, and `--all-runs` and `--include-withdrawn` widen the selection. It keeps only the selected tags, and carries come along with the runs they name.
