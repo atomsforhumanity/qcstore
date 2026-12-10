@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/api/backends/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/api/export/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/api/sqlite/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/api/store/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/api/verify/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/design/</loc>
+      </url>
+      <url>
+        <loc>https://qcstore.docs.afh.org/0.2/publishing/</loc>
+      </url>
+</urlset>
