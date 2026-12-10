@@ -1,0 +1,1167 @@
+# qcstore
+
+# Guide
+
+# qcstore
+
+A store for quantum chemistry results. Every run of every calculation is kept as plain JSON you can read with `cat` and `jq`, filed under the calculation's key, and nothing is ever overwritten or deleted. Many processes can write to one store at once, on a local disk or NFS, without locks, and a writer killed mid-write leaves nothing a reader trusts.
+
+qcstore depends only on [qcdata](<https://github.com/atomsforhumanity/qcdata>) and the Python standard library.
+
+## Install
+
+```
+python -m pip install qcstore
+```
+
+installs it with qcdata. To cache calculations that qccompute runs, as at the end of the next section, add the runner and its external programs:
+
+```
+python -m pip install qcstore "qccompute[qccodec]" qccodec
+```
+
+## Five minutes
+
+A store files each calculation under its key, `qcdata.calculation_key(inp)`: the input alone. Each run also keeps the *numerics identity* of every program that produced it, so results of different code stay apart while the key stays the same across releases. The runner sets the identities on every output it returns, `execution.identities`: it asks each program for a string that changes whenever its results may change, and `put` stores them with the run. For a Python library that is its version (`{"tblite": "0.8.0"}`); for an external executable, its version and the sha256 of the file (`{"xtb": "6.7.1 sha256:9c1f…"}`); for a program with numerics epochs, the epoch. `qccompute.Runner().identities(inp)` shows them for an input.
+
+```
+from qcdata import ProgramInput, ProgramOutput, SinglePointData, Structure
+from qcstore import Store
+
+water = Structure(
+    symbols=["O", "H", "H"],
+    geometry=[[0.0, 0.0, 0.0], [0.0, 1.43, 1.11], [0.0, -1.43, 1.11]],  # bohr
+)
+inp = ProgramInput(
+    program="tblite", calctype="energy", structure=water, model={"method": "GFN2-xTB"}
+)
+output = ProgramOutput(
+    input_data=inp,
+    success=True,
+    logs="SCF converged in 9 iterations\n",
+    results=SinglePointData(
+        provenance={"program": "tblite", "program_version": "0.8.0"}, energy=-5.07
+    ),
+    execution={"identities": {"tblite": "0.8.0"}},  # what the runner sets
+)
+
+store = Store("./store")
+run = store.put(output, tags=["demo"], meta={"by": "readme"})
+
+key = store.key(inp)
+tblite = {"tblite": "0.8.0"}
+store.get(key, tblite)             # only a run of tblite 0.8.0
+store.get(key, {"tblite": "0.9.0"}) # None: never run with 0.9.0
+store.get(key)                     # the latest run, whatever code made it...
+store.get(key).execution.identities  # ...and which code that was
+store.blob(key, "logs")            # b"SCF converged in 9 iterations\n"
+store.get(key).execution.store_run # "k1:35a1.../20261117T...": read from this store
+```
+
+`get(key)` without identities returns the latest run (the latest success, else the latest failure) whatever code made it, so two builds of one program can both be behind a key. Ask with identities, `get(key, identities)`, to get a run of that code, or read the returned output's `execution.identities` to see which code you got.
+
+A new release that gives the same results need not rerun anything: carry the runs to the new identities, with the evidence. The evidence is stored once, however many runs it covers, and asserts that each run's whole output is what the new code would produce.
+
+```
+newer = {"tblite": "0.9.0"}
+store.carry([(key, run)], newer, {"benchmark": "S22", "max_abs_diff": 0.0})
+store.get(key, newer)              # the 0.8.0 run, valid for 0.9.0 too
+```
+
+A wrong result is withdrawn, not deleted:
+
+```
+store.withdraw(key, run, "wrong geometry")
+store.get(key)                     # None: no other run
+for r in store.runs(key):
+    print(r.id, r.success, r.identities, r.withdrawn.reason)
+```
+
+Questions across calculations go to an optional SQLite index, kept up to date from the store's journals:
+
+```
+index = store.index()
+index.query(tag="demo", program="tblite")
+index.query(identities=newer)      # every run valid under tblite 0.9.0
+index.sql(
+    "SELECT formula, COUNT(DISTINCT key) AS calculations FROM runs GROUP BY formula"
+)
+```
+
+With [qccompute](<https://github.com/atomsforhumanity/qccompute>), a store caches calculations: `qccompute.compute(inp, store=store)` returns a stored result when one from the same code exists, and stores what it runs. Either way the output names its run, `execution.store_run`, so a result can be cited exactly and read back later, even after a newer run of the same calculation has become the preferred one:
+
+```
+out = qccompute.compute(inp, store=store)
+cited = out.execution.store_run    # "k1:35a1.../20261117T..."
+store.get(key, run=cited)          # that run, preferred or not, withdrawn or not
+```
+
+Two processes that miss the same key at once each compute it, and the store keeps both runs: duplicate work, never a wrong result.
+
+## On disk
+
+```
+store/
+  records/k1/3f/3f9a.../               one directory per calculation, k1:3f9a...
+    current.json                       the preferred run, overall and per identity set
+    tags/demo                          an empty file per tag
+    20261117T101500.123456Z-7c1e9a0b/  one directory per run, never changed
+      record.json                      meta and the output, identities included
+      blobs/output.logs                logs, files and large arrays, named by JSON path
+      carries/9c1f...                  an empty marker per carry of this run
+      withdrawn.json                   who withdrew it, when, and why
+  carries/9c1f....json                 a carry: "also valid for tblite 0.9.0", the evidence
+  journals/<writer>/<batch>.jsonl      what each writer changed, for the index
+  index.sqlite                         the optional index, rebuildable at any time
+```
+
+`qcstore verify ./store` checks every record: keys, blob digests, pointers.
+
+## Publishing
+
+`qcstore export ./store ./water/v2/store --tag screen` writes a frozen, redacted copy of a selection, which a static file server can publish, and anyone can open it from its URL: `Store("https://datasets.example.org/water/v2/store/")`. See [Publishing a store](<https://qcstore.docs.afh.org/latest/publishing/>).
+
+## Documentation
+
+[qcstore.docs.afh.org](<https://qcstore.docs.afh.org/>) documents the API, and the [design](<https://qcstore.docs.afh.org/latest/design/>): the layout, how writers agree without locks, and what a crash can and cannot leave behind.
+
+# Design
+
+qcstore keeps every run of every calculation. This page describes the files it writes, how concurrent writers agree without locks, and what a crash can leave behind.
+
+## Two identities
+
+A stored result answers two questions, kept apart:
+
+- **Which calculation?** The input. Its key, `qcdata.calculation_key(inp)`, is the sha256 of qcdata's canonical form of the input as given: `"k1:"` and 64 hex digits. It never consults a program, and it does not change when code changes, so anything holding keys (reaction networks, campaign lists, tags) stays valid across releases.
+- **Which code produced the numbers?** The *numerics identity* of each program the input names, `{program: numerics}`: a string that changes whenever results for an unchanged input may change. qccompute's runner asks each program and sets the result on every output it returns, `execution.identities`; `put` files the run under them and stores them with the output, and refuses an output without them. A Python library's is its version (`{"tblite": "0.8.0"}`), an external executable's its version and the sha256 of the file (`{"xtb": "6.7.1 sha256:9c1f…"}`), a program with numerics epochs its epoch, an ML potential its library's version and its model file's sha256. qcstore only compares them as strings.
+
+A reader asks for a calculation and, optionally, for identities. `get(key)` returns the latest run (the latest success, else the latest failure) *whatever code made it*: the returned output's `execution.identities` says which. `get(key, {"tblite": "0.9.0"})` returns only a run produced by exactly those identities, or *carried* to them: marked valid for them, with the evidence, after a release that changed no results for it. A carried run keeps the identities that produced it. `runs()`, the pointer and the index all read a run's identities from the same place, its output.
+
+Each run also records the environment it ran in, as its output reports it (`execution`: host name, CPU model, GPU devices, libc version). Lookups match on identities only; a reader who needs results from one kind of device filters on the environment, in `runs()` or in the index.
+
+## Layout
+
+```
+records/k1/<2 hex>/<64 hex>/
+    current.json                    the preferred run, overall and per identity set
+    tags/<tag>                      an empty file per tag on the key
+    <run>/
+        record.json                 meta and the output, identities included
+        blobs/<path>                logs, files and large arrays, named by JSON path
+        withdrawn.json              only if withdrawn: by, time, reason
+        carries/<id>                an empty marker per carry of the run
+carries/<id>.json                   a carry: identities, evidence, by, time
+journals/<writer>/<batch>.jsonl     what each writer changed, for the index
+```
+
+A key `k1:<64 hex>` lives in `records/k1/<first 2 hex>/<64 hex>/`: its version and hash as directories, so no name holds a colon, which Windows forbids, and keys spread over 256 shards. Tags are lower case and never start or end with a dot or take a name Windows reserves (`con`, `nul`, `com1`, ...). A run id is the UTC time of the `put` to the microsecond and a random suffix (`20261117T101500.123456Z-7c1e9a0b`), so run directories sort by time.
+
+**`record.json`** is plain, uncompressed JSON:
+
+```
+{
+  "format": 2,
+  "key": "k1:3f9a...",
+  "run": "20261117T101500.123456Z-7c1e9a0b",
+  "meta": {"campaign": "screen-1"},
+  "blobs": {
+    "output.logs": {"sha256": "e3bf..."},
+    "output.results.files.orca%2Egbw": {"sha256": "06eb...", "binary": true},
+    "output.results.hessian.npy": {"sha256": "56a4..."}
+  },
+  "output": {
+    "success": true, "input_data": {...}, "results": {...},
+    "execution": {"identities": {"tblite": "0.8.0"}, ...}, ...
+  }
+}
+```
+
+`output` is the `ProgramOutput` as qcdata saves it, every field written (none left out as unset, so nothing set after construction is lost), with its bulky parts moved to `blobs/`:
+
+- every `logs` and every `files` entry, at any depth (the output, each frame, the input's files, each subprogram's files, given results' files), named by its JSON path in the record. Path parts other than letters, digits, `_` and `-` are written `%XX`, as in qcdata's array file names. Text is stored as UTF-8, binary files as their bytes (`"binary": true`), so `cp blobs/output.results.files.orca%2Egbw orca.gbw` gives the file back;
+- every array qcdata's `save` puts in its own `.npy` file (over 1 MiB), under the name qcdata gives it, which is again its JSON path.
+
+Tracebacks, errors, warnings and `record` stay in the record. The `blobs` table holds every blob's sha256, checked when the blob is read back.
+
+**`current.json`** names the preferred run, for any identities and for each identity set:
+
+```
+{
+  "preferred": "20261117T101500.123456Z-7c1e9a0b",
+  "by_identities": [
+    {"identities": {"tblite": "0.8.0"}, "preferred": "20261117T101500.123456Z-7c1e9a0b"},
+    {"identities": {"tblite": "0.9.0"}, "preferred": "20261118T090000.000000Z-0b1c2d3e"}
+  ]
+}
+```
+
+The preferred run among some runs is the latest success not withdrawn, else the latest run not withdrawn, else none. `preferred` applies the rule to every run; each entry of `by_identities` to the runs produced by, or carried to, that identity set. An identity set whose runs are all withdrawn has no entry. Entries are a list of identities rather than a map keyed by a digest of them: the file stays readable, a lookup compares the identities themselves, and a key has only a few identity sets.
+
+`current.json` is a cache of the runs: `verify --repair` rebuilds it from them.
+
+## Writing without locks
+
+Every file is written atomically: to a hidden temporary file beside it, flushed, then renamed into place (to replace) or hard-linked into place (to create). Linking fails if the target exists, so of two writers creating the same file exactly one succeeds, and an immutable file cannot be overwritten by mistake. Both operations are atomic on POSIX filesystems and on NFS.
+
+- **A run** is new files in a new directory: the blobs first, then `record.json`. The record is the commit marker: a run without one is unfinished (still being written, or its writer died) and every reader ignores it.
+- **Markers** (`withdrawn.json`, a run's `carries/<id>`) and **tags** are created exclusively. The first withdrawal of a run stands. Untagging deletes the tag file; nothing else is ever deleted.
+- **A carry** is one file, `carries/<id>.json` at the top of the store, written first and named by the sha256 of its bytes: the new identities, the evidence, who and when. Then each run carried gets an empty marker `carries/<id>` and its key's pointer is updated. Carrying 1,600 runs writes one evidence file and 1,600 empty markers. A run may be carried more than once, even to the same identities; each carry is more evidence. A carry asserts that the run's whole output, `record` included, is what the new code would produce for its input, so a release that changes the shape of `record` cannot be carried.
+- **`current.json`** is the only file ever replaced. After any change to a key's runs, a writer reads the runs, computes the pointer, replaces `current.json`, then reads the runs again and repeats until the pointer it wrote matches them.
+
+**Concurrent misses of one key each compute.** The store makes no claims on a key before a run exists: two processes that look up the same key at once both miss, both compute, and the store keeps both runs (the later success is preferred). That costs duplicate work, never a wrong result. A claim marker for work in flight may come later, with a cluster backend where duplicate work is expensive.
+
+Why the pointer ends right: consider the last replacement of `current.json`, by writer W. After it, W read the runs once more and found its pointer still correct. Any change completed after that reading would have been followed by its own writer's replacement, later than W's, contradicting W's being last. So W's final reading saw every change, and the pointer is right. Two writers that read the same runs write the same bytes.
+
+## Reading
+
+`get(key, identities)` reads `current.json`, then that run's `record.json`, its arrays and (unless `blobs=False`) its logs and files. The output it returns says where it was read from: `execution.store_run` is `"<key>/<run>"`. `put` removes that field, at any depth (a frame made from a stored output carries it too), so it is never stored. qccompute's runner sets it on an output it has just stored, too, so every output a runner returns with a store names its run.
+
+A network or a report that quotes numbers cites the run they came from, `(key, run)` or the `store_run` string, and reads it back with `get(key, run=...)`: that run's output, whether it is preferred or not, withdrawn or not (`runs(key)` says which). "The result under the current code" stays `get(key, identities)`, and "every result" `runs(key)`. `blob(key, path)` reads one blob alone. `runs(key)` reads every complete run with its markers.
+
+A pointer can lag behind the runs when a writer is killed between changing them and replacing it (see below). A run it names is always complete, so a lagging pointer can only miss newer runs, which costs a recomputation and nothing worse, except in one case: it may name a run withdrawn since. Readers therefore check that the named run is not withdrawn, and if it is, or if there is no `current.json` yet, work the preference out from the runs.
+
+## Crashes
+
+What a writer killed at any point leaves:
+
+| killed | left behind | readers see |
+| --- | --- | --- |
+| before `record.json` | an unfinished run directory | nothing: the run does not exist |
+| after `record.json`, before `current.json` | a complete run; the pointer lags | the run in `runs()`; `get` may return the previous preferred run until the key changes again or `verify --repair` |
+| after withdrawing, before `current.json` | the marker; the pointer may name the withdrawn run | `get` sees the withdrawal and skips the run |
+| partway through a carry | the carry's file, and markers on some of its runs | the marked runs carried, the rest not; carrying the rest again is harmless |
+| anywhere in a journal line | a partial last line | the index waits for the newline |
+
+`python -m qcstore verify URI` checks every complete run (its record names its key and run, its output loads with every blob and array matching its sha256, its input's key is the key it is filed under, each of its carries' files matches its sha256) and every `current.json`. It lists unfinished runs, which are not problems. `--repair` rewrites missing or lagging pointers and changes nothing else.
+
+## Journals and the index
+
+The SQLite index answers questions across calculations ("how many calculations per molecule", "every result of tblite 0.8.0"). It is a cache, rebuildable from the runs, and optional: the store never needs it.
+
+Each writer process appends to its own journal, one file per store object, so no two processes write one file. A change appends two lines: one naming the key before the change starts, `{"n": 7, "op": "put", "key": ..., "run": ..., "time": ...}`, and `{"done": 7}` after it ends, success or not. The index:
+
+- `update()` reads each journal from where it stopped, up to its last newline, and re-reads from the store every key whose change is done, replacing that key's rows. A change that started but never finished (its writer was killed) keeps its key *pending*, re-read on every update, so a change that completed just before the kill is still indexed.
+- `rebuild()` reads the journals first (so changes in flight stay pending), then every key in the store.
+
+Rows always come from the store, never from journal lines, and a key's rows are replaced whole, so the order in which journals are read does not matter, and updating and rebuilding end with the same index.
+
+Tables: `runs` (one row per run: key, run, time, program, version, calctype, method, basis, formula, success, error kind, wall time, identities, withdrawn, preferred, the whole input as JSON, and the environment: host, CPU model, devices, libc), `carries` (one row per run carried, with the carry's id, identities and evidence), `tags` and `meta`. JSON columns are queried with SQLite's JSON functions: `json_extract(identities, '$.tblite') = '0.8.0'`.
+
+The index file lives in the store's directory by default. SQLite's locks need a local disk: for a store on NFS, keep the index on a local disk (`store.index(path)`).
+
+## Backends
+
+The store reaches its files through a `Backend`: `get` (from an offset), `put` (atomic; exclusive unless replacing), `append`, `exists`, `list` and `delete`. The local backend serves local disks and NFS. Object stores fit the same interface, with `put` exclusive through conditional writes; their journals would be written as objects rather than appended to, which is why journals sit behind the interface too.
+
+`HttpBackend` reads a frozen export over HTTP, read-only. A static server cannot list a directory, so an export carries a `.listing` in each one (names starting with `.` are the backend's own and never listed by the store), and `exists` reads the parent's listing rather than asking the server. See [Publishing a store](<https://qcstore.docs.afh.org/next/publishing/index.md>).
+
+## Known costs
+
+- A `put` reads every complete run of its key (to compute the pointer). Keys normally have a few runs; a key with many large runs makes its puts slower.
+- `update()` opens every journal file; a store written by very many processes accumulates many small journals.
+- Blob file names grow with the depth of a path and with `%XX` escapes; a file name over the filesystem's limit (usually 255 bytes) cannot be stored.
+
+# Publishing a store
+
+A store can be published as a dataset: `qcstore export` writes a frozen, redacted copy of a selection, which any static file server (or object store) can serve, and anyone can open from its URL:
+
+```
+from qcstore import Store
+
+store = Store("https://datasets.example.org/water/v2/store/")
+for row in store.index().query(tag="screen", success=True):
+    output = store.get(row["key"], run=row["run"])
+```
+
+## Export
+
+```
+qcstore export ./store ./water/v2/store --tag screen
+qcstore export ./store ./out --query '{"program": "xtb", "success": true}'
+qcstore export ./store ./out --keys keys.txt --identities '{"xtb": "6.7.1"}'
+qcstore export ./store ./out --tag screen --dry-run    # counts and bytes only
+```
+
+**What is selected.** One of `--tag` (repeatable), `--query` (the arguments of `Index.query`, as JSON: it selects every key with a matching run) or `--keys` (a file of keys, shipped in the export as `keys.txt`); nothing selects every key.
+
+**Which runs.** Each selected key's preferred run by default: the latest success not withdrawn, else the latest run not withdrawn. `--identities` takes the preferred run valid for one identity set (produced by it or carried to it), so a dataset comes from one code version. `--all-runs` takes every run not withdrawn, and with `--include-withdrawn` the withdrawn runs and their markers too. Carries come along with the runs they name.
+
+**Tags.** Only the selected tags; `--all-tags` keeps every tag of each key.
+
+**Redaction**, on by default (`--no-redact` turns it off). Records and text blobs are rewritten; inputs never are, so keys stay the same:
+
+- in every `execution`: `scratch_dir` is dropped, `hostname` becomes a stable pseudonym (`host-1`, `host-2`, ... in order of first appearance, so runs from one machine still group), and `extras` is emptied except for the names given with `--keep-extras`;
+- the hardware and the measured numbers stay: `host_cpu`, `host_mem_gib`, `cpu_model`, `devices`, `threads`, `timings`, `wall_time` and peak memory;
+- run `meta` is emptied except for the names given with `--keep-meta`;
+- every hostname and scratch directory found is replaced in the records' other strings (error messages, tracebacks) and in text logs and files, except input files;
+- the authors of withdrawals and carries become `user-1`, `user-2`, ...
+
+**Scrubbing.** `--scrub LABEL=REGEX` (repeatable, Python's `re`) replaces every match with `<scrubbed>` in the same places: the records' strings outside `input_data`, withdrawal reasons, carry evidence and text blobs that are not input files. Use it for what a program records that redaction cannot know of, such as build paths or registry addresses: `--scrub 'build-paths=/opt/builds/[^ "]*'`. It applies with or without redaction. The manifest records each label and how many matches it replaced, never the pattern, which may itself name what it hides; `--dry-run` reports the same counts, so a pattern that matches nothing shows before anything is written.
+
+Redaction and scrubbing replace only what they are told about. Scan an export before publishing it: an input that holds a path is left as it is, because the key hashes the input.
+
+**Blobs.** `--drop-blobs GLOB` (repeatable) leaves out logs and files whose path in the output matches: `logs` (the top-level log), `*logs` (every log), `results.files.*`. Input files and arrays are always kept.
+
+`--source-id NAME` records an opaque name for the source. The export runs `qcstore verify` on itself before it returns.
+
+## What an export holds
+
+```
+water/v2/store/
+  manifest.json      what was selected and how, the redactions, the counts, the root digest
+  index.sqlite       the index, complete
+  keys.txt           the keys asked for (with --keys)
+  .listing           this directory's files and subdirectories, with sizes and sha256
+  records/...        the store's own layout, a .listing in every directory
+  carries/...
+  journals/export/journal.jsonl
+```
+
+An export is a store. Opened from disk or from its URL it is read-only: every write raises `PermissionError`. To build on a published selection, copy it into a store of your own: `Store(url).copy_to(Store("./mine"), keys)`.
+
+**Listings.** HTTP cannot list a directory, so every directory has a `.listing`: one JSON entry per line, sorted by name, with each file's `size` and `sha256` and each subdirectory's `.listing` sha256. A static server needs nothing else.
+
+**One digest.** The root `.listing`'s sha256 is the export's root digest, in `manifest.json` as `root`. Through the listings it pins every byte of the store, so one number identifies a dataset release. `manifest.json` and `index.sqlite` are outside the digest (they hold a creation time and SQLite's bytes). The index's sha256 is in the manifest. Exports are deterministic: the same source, selection and options give the same files and the same root digest.
+
+**Counts.** `manifest.json` counts keys, runs, blobs and bytes (of records and blobs), in total, per identity set and per program, calctype, method and basis.
+
+## Reading over HTTP
+
+`Store("https://...")` opens an export through `HttpBackend`, using the standard library only:
+
+- `list` reads a directory's `.listing`; `exists` looks a name up in its parent's listing, so no HEAD requests are made and directories (which object stores do not have) exist too;
+- every file read is checked against its listing's size and sha256;
+- files are cached under `~/.cache/qcstore/exports/<root digest>/`, so each is fetched once; `QCSTORE_CACHE=0` turns the cache off, `QCSTORE_CACHE=<directory>` moves it;
+- `store.index()` downloads `index.sqlite` once and opens it as it is;
+- `qcstore verify URL` checks a published export end to end.
+
+**Serving.** Serve the export's files as they are, under a versioned path that never changes (`/water/v2/store/`), with `Cache-Control: immutable`; point an unversioned path at the latest version with a redirect, never by serving its files. Blob file names contain `%` (`output.results.files.a%2Etxt`): store the objects under their names as they are; clients request them URL-encoded (`%25`).
+
+# API
+
+# Backends
+
+## qcstore.Backend
+
+The operations a store needs of the medium holding its files.
+
+Paths are relative POSIX paths. Names starting with `.` are the backend's own (temporary files) and never listed.
+
+### append
+
+```
+append(path: str, data: bytes) -> None
+```
+
+Append bytes to a file, creating it; each call's bytes stay contiguous.
+
+### delete
+
+```
+delete(path: str) -> None
+```
+
+Remove a file if it exists.
+
+### exists
+
+```
+exists(path: str) -> bool
+```
+
+Whether a file or directory exists.
+
+### get
+
+```
+get(path: str, start: int = 0) -> bytes
+```
+
+Return a file's bytes from offset `start` to its end.
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `FileNotFoundError` | No such file. |
+
+### list
+
+```
+list(path: str) -> list[str]
+```
+
+The names directly inside a directory, sorted; empty if it does not exist.
+
+### put
+
+```
+put(path: str, data: bytes, *, replace: bool = False) -> None
+```
+
+Write a file atomically, creating its directories.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `path` | `str` | The file. | *required* |
+| `data` | `bytes` | Its contents. | *required* |
+| `replace` | `bool` | Replace the file if it exists. Otherwise an existing file is left as it is and `FileExistsError` raised: of two writers creating the same file, exactly one succeeds. | `False` |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `FileExistsError` | The file exists and `replace` is False. |
+
+## qcstore.LocalBackend
+
+```
+LocalBackend(root: str | PathLike[str])
+```
+
+Files in a directory on a local disk or a network filesystem (NFS).
+
+Writes go to a hidden temporary file beside the target, are flushed to disk, and are then renamed into place (to replace) or hard-linked into place (to create exclusively). Both are atomic on POSIX filesystems and on NFS, so concurrent writers on several machines need no locks.
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `root` | `Path` | The store's directory. |
+
+### append
+
+```
+append(path: str, data: bytes) -> None
+```
+
+Append bytes with one write to a file opened for appending.
+
+### delete
+
+```
+delete(path: str) -> None
+```
+
+Remove a file if it exists.
+
+### exists
+
+```
+exists(path: str) -> bool
+```
+
+Whether a file or directory exists.
+
+### get
+
+```
+get(path: str, start: int = 0) -> bytes
+```
+
+Return a file's bytes from offset `start` to its end.
+
+### list
+
+```
+list(path: str) -> list[str]
+```
+
+The visible names directly inside a directory (`""`: the root), sorted.
+
+### put
+
+```
+put(path: str, data: bytes, *, replace: bool = False) -> None
+```
+
+Write a file atomically: a flushed temporary file, renamed or linked in.
+
+## qcstore.HttpBackend
+
+```
+HttpBackend(url: str, *, cache: str | PathLike[str] | None | bool = True, timeout: float = 60.0, retries: int = 3)
+```
+
+A frozen export served over HTTP or HTTPS, read-only.
+
+`list` reads a directory's `.listing`; `exists` looks a name up in its parent's listing (so directories, which object stores cannot answer HEAD for, exist too); `get` fetches a file and checks it against its listing. Writes raise `PermissionError`.
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `url` |  | The store's root URL, ending in `/`. |
+| `read_only` |  | Always True. |
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `url` | `str` | The store's root: the directory holding `manifest.json`. | *required* |
+| `cache` | `str \| PathLike[str] \| None \| bool` | True for the default cache directory (`QCSTORE_CACHE`, else `~/.cache/qcstore`; `QCSTORE_CACHE=0` turns it off), a directory, or False/None for no cache on disk. | `True` |
+| `timeout` | `float` | Seconds to wait for each request. | `60.0` |
+| `retries` | `int` | Attempts per request on network errors and server errors (5xx). | `3` |
+
+### cache\_dir
+
+```
+cache_dir: Path | None
+```
+
+This export's directory in the cache, by its root digest; None without one.
+
+### manifest
+
+```
+manifest: dict[str, Any]
+```
+
+The export's `manifest.json`, fetched once per backend.
+
+### append
+
+```
+append(path: str, data: bytes) -> None
+```
+
+Refuse: an export is read-only.
+
+### delete
+
+```
+delete(path: str) -> None
+```
+
+Refuse: an export is read-only.
+
+### exists
+
+```
+exists(path: str) -> bool
+```
+
+Whether a file or directory is in the export: its parent's listing says.
+
+### get
+
+```
+get(path: str, start: int = 0) -> bytes
+```
+
+Return a file's bytes from offset `start`, checked against its listing.
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `FileNotFoundError` | No such file in the export. |
+| `ValueError` | The bytes do not match the listing's size or sha256. |
+
+### list
+
+```
+list(path: str) -> list[str]
+```
+
+The names directly inside a directory, sorted; empty if it does not exist.
+
+### local\_index
+
+```
+local_index() -> Path
+```
+
+A local copy of the export's `index.sqlite`, downloaded once and checked.
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `Path` | The file's path: in the cache, or in a temporary directory without one. It |
+| `Path` | does not exist if the export ships no index; `Store.index` then builds it. |
+
+### put
+
+```
+put(path: str, data: bytes, *, replace: bool = False) -> None
+```
+
+Refuse: an export is read-only.
+
+# Export
+
+```
+qcstore export SRC DEST [--tag T | --query JSON | --keys FILE] [options]
+```
+
+See [Publishing a store](<https://qcstore.docs.afh.org/next/publishing/index.md>).
+
+Frozen exports: a selection of a store, written once, to publish or archive.
+
+`export` copies the chosen runs of the chosen calculations into a new directory that never changes afterwards. The directory is an ordinary store, read-only, plus:
+
+- a `.listing` file in every directory: its files' names, sizes and sha256, and the sha256 of each subdirectory's `.listing`, so a static file server (which cannot list directories) can serve it to `HttpBackend`, and one root digest pins every byte;
+- `manifest.json` at the root: what was selected and how, what was redacted, the counts, and the root digest (the sha256 of the root `.listing`);
+- `index.sqlite`, complete, so readers need not build one.
+
+`manifest.json` and `index.sqlite` sit outside the root digest: they hold a creation time and SQLite's own bytes. Everything else is deterministic: the same source, selection and options give byte-identical files.
+
+Redaction (on by default) keeps measured numbers with their hardware and removes what names machines and people: see `export`.
+
+## export
+
+```
+export(store: Store, dest: str | Path, *, tags: Iterable[str] = (), query: Mapping[str, Any] | None = None, keys: Iterable[str] | None = None, identities: Mapping[str, str] | None = None, all_runs: bool = False, include_withdrawn: bool = False, all_tags: bool = False, redact: bool = True, keep_extras: Iterable[str] = (), keep_meta: Iterable[str] = (), drop_blobs: Iterable[str] = (), scrub: Mapping[str, str] | None = None, source_id: str | None = None, dry_run: bool = False, check: bool = True) -> dict[str, Any]
+```
+
+Write a frozen export of a selection of a store.
+
+The selection picks calculations (keys); the run policy picks their runs. By default each key's preferred run (the latest success not withdrawn, else the latest run not withdrawn) is exported; a key whose runs are all withdrawn is left out.
+
+Redaction rewrites records and text blobs, never inputs, so keys stay the same:
+
+- in every `execution`, at any depth: `scratch_dir` is dropped, `hostname` becomes a stable pseudonym (`host-1`, `host-2`, ... in order of first appearance), and `extras` is emptied except for `keep_extras`; the hardware and the measured numbers (`host_cpu`, `host_mem_gib`, `cpu_model`, `devices`, `threads`, `timings`, peak memory) stay;
+- run `meta` is emptied except for `keep_meta`;
+- each hostname and scratch directory found is replaced (by its pseudonym, by `<scratch>`) in every string of a record outside `input_data`, and in every text blob that is not an input file;
+- withdrawal and carry authors become `user-1`, `user-2`, ...; a carry rewritten gets a new id.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `store` | `Store` | The source store. | *required* |
+| `dest` | `str \| Path` | A new directory, or an empty one. | *required* |
+| `tags` | `Iterable[str]` | Select the calculations with any of these tags. | `()` |
+| `query` | `Mapping[str, Any] \| None` | Select the calculations with a run matching `Index.query` with these arguments (`{"program": "xtb", "success": true}`). | `None` |
+| `keys` | `Iterable[str] \| None` | Select these calculations; they are written to `keys.txt`. | `None` |
+| `identities` | `Mapping[str, str] \| None` | Export runs valid for these identities only (produced by them or carried to them): one code version per dataset. | `None` |
+| `all_runs` | `bool` | Export every run of each key, not only the preferred one. | `False` |
+| `include_withdrawn` | `bool` | With `all_runs`, keep withdrawn runs and their markers. | `False` |
+| `all_tags` | `bool` | Keep every tag of each key; by default only the selected `tags`. | `False` |
+| `redact` | `bool` | Redact as above. | `True` |
+| `keep_extras` | `Iterable[str]` | `execution.extras` entries to keep when redacting. | `()` |
+| `keep_meta` | `Iterable[str]` | Run `meta` entries to keep when redacting. | `()` |
+| `drop_blobs` | `Iterable[str]` | Leave out logs and files whose path in the output matches one of these globs (`logs`, `*.logs`, `results.files.*`). Input files and arrays are never left out. | `()` |
+| `scrub` | `Mapping[str, str] \| None` | Regular expressions (Python's `re`) by label, to replace by `<scrubbed>` in every string of a record outside `input_data`, in withdrawal reasons and carry evidence, and in every text blob that is not an input file: for what a program records that redaction does not know of (`{"build-paths": "/opt/builds/[^ ]*"}`). Applied with or without `redact`. The manifest records each label and how many matches it replaced, never the pattern, which may itself name what it hides. | `None` |
+| `source_id` | `str \| None` | An opaque name for the source, recorded in the manifest; never a path. | `None` |
+| `dry_run` | `bool` | Write nothing; return the manifest the export would have, without its digests. | `False` |
+| `check` | `bool` | Run `verify` on the export and raise if it finds a problem. | `True` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `dict[str, Any]` | The manifest, as written to `manifest.json`. |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `ValueError` | More than one selection, an invalid key or tag, `dest` not empty, or (with `check`) a problem in the written export. |
+
+# Index
+
+An optional SQLite index of a store, for questions across calculations.
+
+The index is a cache: the store's files are the truth, and `Index.rebuild` remakes the index from them. `Index.update` instead reads the journal lines it has not seen and re-reads from the store every key they name, so updating and rebuilding end with the same index (a journal line only says which key changed; the rows always come from the store).
+
+Tables:
+
+- `runs`: one row per run: `key`, `run`, `time` (UTC, ISO 8601), `program`, `version` (as the output reports it), `calctype`, `method`, `basis`, `formula`, `success`, `error_kind`, `wall_time` (s), `identities` (JSON), `withdrawn`, `preferred` (the run `Store.get` returns without identities), `input` (the input as JSON, files left out), and the environment it ran in, as its output reports it: `host`, `cpu_model`, `devices` (JSON list) and `libc`.
+- `carries`: `key`, `run`, `carry` (its id), `identities` (JSON), `evidence` (JSON), `time`: one row per run carried.
+- `tags`: `key`, `tag`.
+- `meta`: `key`, `run`, `name`, `value` (strings and numbers as they are; lists and objects as JSON).
+
+Query JSON columns with SQLite's JSON functions: `json_extract(identities, '$.tblite') = '0.8.0'`, `json_extract(input, '$.keywords.maxiter')`.
+
+## qcstore.Index
+
+```
+Index(store: Store, path: Path, *, frozen: bool = False)
+```
+
+A store's SQLite index; `Store.index` opens one, up to date.
+
+Each method opens its own connection, so an index may be used from several threads and processes at once (on a local disk: SQLite's locks need one).
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `store` |  | The store indexed. |
+| `path` |  | The SQLite file. |
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `store` | `Store` | The store. | *required* |
+| `path` | `Path` | The SQLite file. | *required* |
+| `frozen` | `bool` | The store never changes (an export): an index of this schema is complete and opened without writing to it; `update` does nothing. | `False` |
+
+### query
+
+```
+query(*, tag: str | None = None, identities: Mapping[str, str] | None = None, **columns: Any) -> list[dict[str, Any]]
+```
+
+Runs whose columns equal the values given, oldest first within each key.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `tag` | `str \| None` | Only calculations with this tag. | `None` |
+| `identities` | `Mapping[str, str] \| None` | Only runs valid under these numerics, produced by them or carried to them: `{"tblite": "0.8.0"}` matches every run whose tblite numerics is 0.8.0, whatever its other programs'. | `None` |
+| `**columns` | `Any` | Values of the `runs` columns (`program="xtb"`, `success=True`, `preferred=True`); None matches NULL. | `{}` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `list[dict[str, Any]]` | One dict per run, with `identities`, `input` and `devices` parsed |
+| `list[dict[str, Any]]` | from JSON. |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `ValueError` | An unknown column, or a program name holding `"`. |
+
+### rebuild
+
+```
+rebuild() -> None
+```
+
+Remake the index from every run in the store.
+
+### sql
+
+```
+sql(text: str, params: Sequence[Any] | Mapping[str, Any] = ()) -> list[dict[str, Any]]
+```
+
+Run a read-only SQL query; return one dict per row, by column name.
+
+> [!NOTE]
+>
+> **Example**
+>
+> How many calculations per molecule:
+>
+> ```
+> index.sql(
+>     "SELECT formula, COUNT(DISTINCT key) AS n FROM runs "
+>     "GROUP BY formula ORDER BY n DESC"
+> )
+> ```
+
+### update
+
+```
+update() -> None
+```
+
+Bring the index up to date: re-read every key the new journal lines name.
+
+# Store
+
+## qcstore.Store
+
+```
+Store(uri: str | PathLike[str] | Backend)
+```
+
+Every run of every calculation, under its key.
+
+> [!NOTE]
+>
+> **Example**
+>
+> ```
+> store = Store("./store")
+> run = store.put(output, tags=["screen"])  # output.execution.identities
+> store.get(store.key(inp), {"tblite": "0.8.0"})
+> ```
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `backend` | `Backend` | Where the files live. |
+
+A store published by `qcstore export` opens from its URL (`https://...`), read-only; so does an export on disk (a directory with `manifest.json`).
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `uri` | `str \| PathLike[str] \| Backend` | A directory (a path or a `file://` URI), local or on NFS, made on the first write; an export's `http://` or `https://` URL; or a `Backend`. | *required* |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `ValueError` | A URI scheme without a backend. |
+
+### read\_only
+
+```
+read_only: bool
+```
+
+Whether the store refuses writes: an export, on disk or over HTTP.
+
+### blob
+
+```
+blob(key: str, path: str, run: str | None = None) -> bytes
+```
+
+Read one log or file of a run, without loading anything else.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `key` | `str` | The calculation's key. | *required* |
+| `path` | `str` | The blob's path in the output: `"logs"`, `"results.files.orca.gbw"`, `"results.frames.3.logs"`, `"input_data.files.input.xyz"`. | *required* |
+| `run` | `str \| None` | The run; None for the preferred one. | `None` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `bytes` | The bytes (text is UTF-8). |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `KeyError` | No such run or blob. |
+
+### carry
+
+```
+carry(runs: Iterable[tuple[str, str]], identities: Identities, evidence: Mapping[str, Any]) -> str
+```
+
+Declare runs valid for other identities too, citing the evidence once.
+
+A carry asserts that each run's whole output, `record` included, is what the code of the new identities would produce for its input, within the calculation's accuracy. Carry after a release that changes no results, with evidence that it does not (a benchmark rerun); a release that changes the shape of `record` cannot be carried. Lookups under the new identities then reuse the runs. Nothing is copied: the carry is one file, `carries/<id>.json`, and each run gets an empty marker naming it.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `runs` | `Iterable[tuple[str, str]]` | `(key, run)` pairs: from `runs`, `iter`, or an index query. | *required* |
+| `identities` | `Identities` | The identities the runs are also valid for. | *required* |
+| `evidence` | `Mapping[str, Any]` | JSON: what was compared, and how closely it agreed. | *required* |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `str` | The carry's id: the sha256 of its file. |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `KeyError` | A run that is not in the store; nothing is carried then. |
+| `ValueError` | No runs, or `evidence` is not JSON. |
+| `TypeError` | `identities` are not strings to strings. |
+
+### copy\_to
+
+```
+copy_to(other: Store, keys: Iterable[str] | None = None) -> int
+```
+
+Copy runs into another store, unchanged: ids, times and contents.
+
+Runs the other store has are skipped, but their withdrawals and carries are copied, as are the keys' tags, so the other store prefers the same runs.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `other` | `Store` | The destination. | *required* |
+| `keys` | `Iterable[str] \| None` | The calculations to copy; None for all. | `None` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `int` | The number of runs copied. |
+
+### get
+
+```
+get(key: str, identities: Identities | None = None, *, run: str | None = None, blobs: bool = True) -> Output | None
+```
+
+Return the preferred run's output, or one named run's; None if there is none.
+
+The preferred run is the latest success not withdrawn, else the latest run not withdrawn. Without `identities` that is the latest run whatever code made it: the returned output's `execution.identities` says which. With `identities`, only runs produced by exactly those identities, or carried to them, count. A carried run keeps the identities that produced it.
+
+With `run`, that run is returned whether it is preferred or not, withdrawn or not: a citation of a run (an output's `execution.store_run`) reads back exactly what was cited. `runs` says whether it was withdrawn.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `key` | `str` | The calculation's key. | *required* |
+| `identities` | `Identities \| None` | The numerics identity of each program the input names, as the caller would run them now; None for any. | `None` |
+| `run` | `str \| None` | A run of the key: its id, or `"<key>/<run>"` as in `execution.store_run`. Not with `identities`. | `None` |
+| `blobs` | `bool` | Load logs and files. False leaves them out (`logs` None, `files` empty) and reads only the record and its arrays. | `True` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `Output \| None` | The output as stored, with `execution.store_run` set to `"<key>/<run>"`: |
+| `Output \| None` | where it was read from. None if there is none (or no such run). |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `ValueError` | `key` is not a key; `run` is not a run id, or names another key; or both `run` and `identities` are given. |
+
+### index
+
+```
+index(path: str | PathLike[str] | None = None) -> Index
+```
+
+Open the store's SQLite index, brought up to date from the journals.
+
+An export ships its index, complete: it is opened as it is, never updated. Over HTTP it is downloaded once into the cache.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `path` | `str \| PathLike[str] \| None` | The index file; by default `index.sqlite` in a local store's directory, or for an export over HTTP its index in the cache. SQLite needs a local disk: for a store on NFS, pass a path on a local disk. | `None` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `Index` | The index. |
+
+### iter
+
+```
+iter() -> Iterator[str]
+```
+
+Every key with at least one complete run, in key order.
+
+### key
+
+```
+key(inp: Input) -> str
+```
+
+The key a calculation is filed under: qcdata's `calculation_key`.
+
+### put
+
+```
+put(output: Output, *, tags: Iterable[str] = (), meta: Mapping[str, Any] | None = None) -> str
+```
+
+Add a run under the key of `output.input_data`.
+
+The run is filed under the identities of the code that produced it, `output.execution.identities` (`{program: numerics}`), which the runner sets on every output, and is found again under exactly these. They are stored with the output. `execution.store_run` says where an output was read from, so it is never stored, at any depth.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `output` | `Output` | The calculation's output, successful or not, with its identities. | *required* |
+| `tags` | `Iterable[str]` | Tags for the key. | `()` |
+| `meta` | `Mapping[str, Any] \| None` | JSON metadata stored with the run. | `None` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `str` | The new run's id. |
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `ValueError` | `output` has no identities; or it is a session frame (`record.warm_start` true): a warm start can reach another solution than the input alone, so it is not that input's result. Or a tag is invalid, or `meta` is not JSON. |
+
+### runs
+
+```
+runs(key: str) -> list[Run]
+```
+
+Every complete run of a calculation, oldest first.
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `ValueError` | `key` is not a key. |
+
+### tag
+
+```
+tag(key: str, *tags: str) -> None
+```
+
+Add tags to a calculation; tags already there stay.
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `KeyError` | The store has no run of this calculation. |
+| `ValueError` | A tag is not 1-64 of `a-z0-9._-` without a dot at either end, or is a name Windows reserves. |
+
+### untag
+
+```
+untag(key: str, *tags: str) -> None
+```
+
+Remove tags from a calculation; tags not there are ignored.
+
+### withdraw
+
+```
+withdraw(key: str, run: str, reason: str) -> None
+```
+
+Withdraw a run: it stops being preferred, and nothing is deleted.
+
+Withdrawing a withdrawn run keeps the first withdrawal.
+
+Raises:
+
+| Type | Description |
+| --- | --- |
+| `KeyError` | No such run. |
+
+## qcstore.Run
+
+```
+Run(id: str, time: datetime, success: bool, error_kind: str | None, identities: dict[str, str], carries: list[Carry], withdrawn: Withdrawal | None, meta: dict[str, Any], program_version: str | None, host: str | None, cpu_model: str | None, devices: list[str], libc: str | None)
+```
+
+One run of a calculation, as `Store.runs` lists it.
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `id` | `str` | The run id: its UTC time and a random suffix. |
+| `time` | `datetime` | When it was stored (UTC). |
+| `success` | `bool` | Whether the calculation succeeded. |
+| `error_kind` | `str \| None` | The kind of failure, for a failed run. |
+| `identities` | `dict[str, str]` | The numerics identity of each program that produced it. |
+| `carries` | `list[Carry]` | The other identities it was carried to. |
+| `withdrawn` | `Withdrawal \| None` | Why it was withdrawn, if it was. |
+| `meta` | `dict[str, Any]` | What the writer stored with it. |
+| `program_version` | `str \| None` | The program version its output reports. |
+| `host` | `str \| None` | The machine it ran on, as its output reports. |
+| `cpu_model` | `str \| None` | The machine's CPU model, as its output reports. |
+| `devices` | `list[str]` | The GPU devices it ran with, as its output reports. |
+| `libc` | `str \| None` | The C library version it ran with, as its output reports. |
+
+## qcstore.Withdrawal
+
+```
+Withdrawal(by: str, time: datetime, reason: str)
+```
+
+Why a run stopped being preferred.
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `by` | `str` | The user who withdrew it. |
+| `time` | `datetime` | When (UTC). |
+| `reason` | `str` | Why. |
+
+## qcstore.Carry
+
+```
+Carry(id: str, identities: dict[str, str], evidence: dict[str, Any], by: str, time: datetime)
+```
+
+Runs declared valid for other identities: new code, same results.
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `id` | `str` | The sha256 of the carry's file, `carries/<id>.json`. |
+| `identities` | `dict[str, str]` | The identities the runs are also valid for, `{program: numerics}`. |
+| `evidence` | `dict[str, Any]` | Why: what was compared, and how closely it agreed. |
+| `by` | `str` | The user who carried them. |
+| `time` | `datetime` | When (UTC). |
+
+# Verify
+
+```
+qcstore verify URI [--repair]
+```
+
+Check a store's files: records complete and consistent, blobs intact, pointers right.
+
+## Report
+
+```
+Report(keys: int = 0, runs: int = 0, incomplete: list[str] = list(), problems: list[str] = list(), repaired: list[str] = list())
+```
+
+What `verify` found.
+
+Attributes:
+
+| Name | Type | Description |
+| --- | --- | --- |
+| `keys` | `int` | Calculations checked. |
+| `runs` | `int` | Complete runs checked. |
+| `incomplete` | `list[str]` | Runs without `record.json`: being written, or their writer died. Readers ignore them; they are not problems. |
+| `problems` | `list[str]` | Everything wrong, one message each. |
+| `repaired` | `list[str]` | Pointers rewritten (with `repair`). |
+
+## verify
+
+```
+verify(store: Store, *, repair: bool = False) -> Report
+```
+
+Check every run of every calculation in a store.
+
+For each complete run: its record names its key and run, its output loads (every blob and array file matching its sha256), the key recomputed from its input is the key it is filed under, its output names its identities, and each of its carries' files matches its sha256. For each key: `current.json` names the runs the rules prefer.
+
+For an export (a store with `manifest.json`, on disk or over HTTP), also: every directory's `.listing` names exactly its files and subdirectories, with their sizes and sha256; the root `.listing`'s sha256 is the manifest's root digest; the index matches its sha256; and the manifest's counts of keys and runs are right.
+
+Parameters:
+
+| Name | Type | Description | Default |
+| --- | --- | --- | --- |
+| `store` | `Store` | The store. | *required* |
+| `repair` | `bool` | Rewrite each `current.json` that is missing or wrong (a writer died between storing a run and updating the pointer). Nothing else is changed. | `False` |
+
+Returns:
+
+| Type | Description |
+| --- | --- |
+| `Report` | The report. |
