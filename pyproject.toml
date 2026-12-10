@@ -44,12 +44,10 @@ dev = [
     "detect-secrets>=1.5",
     "typos>=1.30",
 ]
-docs = [
-    "mkdocs>=1.6.0",
-    "mkdocs-material>=9.5.30",
-    "mkdocstrings[python]>=0.25.2",
-    "pymdown-extensions>=10.9,<11",
-]
+docs = ["afh-docs"]
+
+[tool.uv.sources]
+afh-docs = { git = "https://github.com/atomsforhumanity/afh-docs", tag = "v0.1.0" }
 
 [build-system]
 requires = ["hatchling>=1.22"]

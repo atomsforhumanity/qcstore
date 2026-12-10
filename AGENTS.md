@@ -24,7 +24,7 @@ uv run pytest                         # tests
 uv run ruff check --fix . && uv run ruff format .
 uv run mypy
 uv run pre-commit run --all-files     # exactly what CI checks
-uv run mkdocs build --strict          # the docs
+uv run --group docs afh-docs build   # the docs (strict, checked)
 ```
 
 Use `uv add` / `uv remove` for dependencies; never edit `uv.lock` by hand.

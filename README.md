@@ -142,10 +142,10 @@ store/
 `qcstore export ./store ./water/v2/store --tag screen` writes a frozen, redacted copy of
 a selection, which a static file server can publish, and anyone can open it from its
 URL: `Store("https://datasets.example.org/water/v2/store/")`. See
-[Publishing a store](https://qcstore.docs.afh.org/publishing/).
+[Publishing a store](https://qcstore.docs.afh.org/latest/publishing/).
 
 ## Documentation
 
 [qcstore.docs.afh.org](https://qcstore.docs.afh.org/) documents the API, and the
-[design](https://qcstore.docs.afh.org/design/): the layout, how writers agree without locks,
+[design](https://qcstore.docs.afh.org/latest/design/): the layout, how writers agree without locks,
 and what a crash can and cannot leave behind.
